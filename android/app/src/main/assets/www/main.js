@@ -21,6 +21,8 @@ import './widgets/camera.js';
 import './widgets/spectrum.js';
 import './widgets/steam-library.js';
 import './widgets/lyrics.js';
+import './widgets/airdesk-lyrics.js';
+import { initAirDeskIsland } from './airdesk-island.js';
 import './widgets/clipboard.js';
 import './widgets/prayer-times.js';
 import './widgets/slack.js';
@@ -1823,6 +1825,7 @@ export async function loadApprovals() {
 let detailExpanded = false;
 
 export function renderApproval() {
+  window.dispatchEvent(new Event('phonebox-island-sync'));
   const a = approvals[0];
   const box = $('approval');
   if (!a) { box.hidden = true; approvalShown = null; detailExpanded = false; stopAlwaysCountdown(); return; }
@@ -2201,7 +2204,7 @@ export function handleEvent(e) {
   else if (e.kind === 'reload') location.reload();
 }
 
-export const WIDGET_ICONS = { equalizer: '🎚️', phoneapps: '📱', camera: '📹', dictate: '🎙️', spectrum: '📶', 'app-console': '🎛️', discord: '💬', 'discord-bar': '🔊', 'discord-chat': '🗨️', 'discord-pings': '📣', steam: '👥', 'steam-activity': '🔔', slack: '💼', bambu: '🖨️', klipper: '🖨️', octoprint: '🖨️', websites: '🌐', rules: '⚡', chargecare: '🔋', nextup: '⏭️', moon: '🌙', wordclock: '🔤', clock: '🕒', weather: '⛅', forecast: '🌦️', media: '🎵', clipboard: '📋', lyrics: '🎤', stat: '📈', gauge: '⏲️', chart: '📊', meters: '💾', gpu: '🎮', quotas: '✳️', sessions: '🤖', 'llama-swap': '🦙',
+export const WIDGET_ICONS = { equalizer: '🎚️', phoneapps: '📱', camera: '📹', dictate: '🎙️', spectrum: '📶', 'app-console': '🎛️', discord: '💬', 'discord-bar': '🔊', 'discord-chat': '🗨️', 'discord-pings': '📣', steam: '👥', 'steam-activity': '🔔', slack: '💼', bambu: '🖨️', klipper: '🖨️', octoprint: '🖨️', websites: '🌐', rules: '⚡', chargecare: '🔋', nextup: '⏭️', moon: '🌙', wordclock: '🔤', clock: '🕒', weather: '⛅', forecast: '🌦️', media: '🎵', clipboard: '📋', lyrics: '🎤', 'airdesk-lyrics': '🎵', stat: '📈', gauge: '⏲️', chart: '📊', meters: '💾', gpu: '🎮', quotas: '✳️', sessions: '🤖', 'llama-swap': '🦙',
   github: '🐙', 'github-stars': '⭐', processes: '⚙️', shortcuts: '🎛️', button: '🔘', worldclock: '🌍', calendar: '📅', pomodoro: '🍅', focushistory: '📈', countdown: '⏳', note: '📝', command: '💻',
   push: '📡', mqtt: '🛰️', inbox: '📬', label: '🔤', analog: '🕰️', progress: '📆', stopwatch: '⏱️', timer: '⏲️', alarm: '⏰', counter: '🔢', pet: '💧', breathe: '🫁', quote: '💬',
   checklist: '✅', battery: '🔋', topprocs: '🔥', quotaring: '🎯', volume: '🔊', sun: '🌅', air: '🍃', 'prayer-times': '🕌', hackernews: '📰', hadash: '🏡', feeds: '🗞️', photos: '🖼️', exchange: '💱', crypto: '🪙', image: '🖼️', pcswitch: '🖥️', pagebuttons: '🧭', 'plex-queue': '🎛️', 'plex-playlists': '🎶', 'spotify-library': '🎶' };
@@ -2290,6 +2293,8 @@ export function buildLayout() {
       mounted.push({ pi, def: inst.needs ? { ...def, needs: inst.needs, always: inst.always ?? def.always } : def, inst, ctx, dirty: true });
     }
     const sec = h('section', 'page', grid);
+    // full-bleed AirDesk Fluid Lyrics page when it is the sole widget on the page
+    sec.classList.toggle('page-airdesk', p.widgets.length === 1 && p.widgets[0].type === 'airdesk-lyrics');
     // a page with a glass widget draws the glass mesh behind it (appearance.css); the other pages keep their background
     sec.classList.toggle('has-glass', glass);
     // a page's own picture (photo background "A picture for this page"): drawn once, dimmed, over the wallpaper.
@@ -4013,6 +4018,7 @@ export function applyWork(w) {
   D.work = w;
   notifyTransitions(w.sessions || [], w.changes || null);
   emit('work');
+  window.dispatchEvent(new Event('phonebox-island-sync'));
 }
 
 export async function loadWork() {
@@ -4023,6 +4029,7 @@ export async function loadWork() {
     D.work = w;
     notifyTransitions(w.sessions || [], w.changes || null);
     emit('work');
+    window.dispatchEvent(new Event('phonebox-island-sync'));
   } catch (_) {}
 }
 
@@ -4343,6 +4350,8 @@ if (!PREVIEW && bridge?.battery) {
   };
   setInterval(refreshBatteryReminder, 10_000);
 }
+
+if (!PREVIEW) initAirDeskIsland();
 
 // index.html's boot watchdog waits for this: reaching the end of the module means the panel got through its first
 // render, so a throw anywhere above shows up as a message there instead of a black screen.

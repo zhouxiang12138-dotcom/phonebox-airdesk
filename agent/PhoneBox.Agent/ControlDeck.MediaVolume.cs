@@ -99,9 +99,11 @@ public sealed partial class ControlDeck
     private static AudioSnapshot? Summarize(IReadOnlyList<DeckSession> found) =>
         found.Count == 0 ? null : new AudioSnapshot(found.Max(s => s.Volume), found.All(s => s.Muted));
 
-    /// <summary>Whether an enabled Now Playing widget allows the volume row to control the playing app.</summary>
+    /// <summary>Whether an enabled Now Playing or AirDesk Lyrics widget allows the volume row to control the playing app.</summary>
     internal static bool MediaVolumeAllowed(AgentConfig cfg) =>
-        cfg.Widgets(enabledPagesOnly: true).Any(w => w.Type == "media" && w.Bool("volume") == true);
+        cfg.Widgets(enabledPagesOnly: true).Any(w =>
+            (w.Type == "media" && w.Bool("volume") == true)
+            || (w.Type == "airdesk-lyrics" && w.Bool("volume") != false));
 
     /// <summary>Sets the playing app's volume (level, or op = up / down / mute). NoSession when it has no session of its
     /// own; Failed when its session exists but the mixer refused the change (the caller must not fall back to master).</summary>

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Based on PhoneBox (Copyright (c) 2026 Ersin KOÇ, MIT) with bilingual NetEase lyrics support
+// ported from AirDesk (https://github.com/1105355879zzy/AirDesk, GPL-3.0). Modified on 2026-12-07.
+
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -8,7 +12,7 @@ namespace PhoneBox.Agent;
 /// <param name="Status">ok, notfound, idle (nothing playing), off (the asking widget's lookup is turned off) or error.</param>
 /// <param name="Synced">LRC text ("[mm:ss.xx] line") when LRCLIB has timed lyrics; the phone follows the position with it.</param>
 public sealed record LyricsResult(string Status, string? Title = null, string? Artist = null, string? Synced = null,
-    string? Plain = null, bool Instrumental = false);
+    string? Plain = null, bool Instrumental = false, string? Translation = null, string? Source = null);
 
 /// <summary>
 /// Lyrics from LRCLIB (https://lrclib.net), a free and open lyrics database that needs no account or key. The agent asks
@@ -22,12 +26,14 @@ public sealed record LyricsResult(string Status, string? Title = null, string? A
 public sealed partial class LyricsService : IDisposable
 {
     public const string Host = "https://lrclib.net";
+    public const string NetEaseHost = "https://music.163.com";
     internal const int CacheSize = 100;
     internal const long FirstBackoffMs = 60_000, MaxBackoffMs = 30 * 60_000;
 
     private readonly ConfigStore _config;
     private readonly ILogger<LyricsService> _log;
     private readonly HttpClient _http;
+    private readonly HttpClient _neteaseHttp;
     private readonly Func<long> _clock;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, (LyricsResult Result, long Until)> _cache = [];
@@ -53,21 +59,50 @@ public sealed partial class LyricsService : IDisposable
         };
         // LRCLIB asks clients to say who they are
         _http.DefaultRequestHeaders.UserAgent.ParseAdd($"PhoneBox/{AppPaths.Version} (+https://github.com/ersinkoc/phonebox)");
+        _neteaseHttp = new HttpClient(new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            AllowAutoRedirect = true,
+            AutomaticDecompression = DecompressionMethods.All,
+        })
+        {
+            BaseAddress = new Uri(NetEaseHost),
+            Timeout = TimeSpan.FromSeconds(6),
+            MaxResponseContentBufferSize = 2 * 1024 * 1024,
+        };
+        _neteaseHttp.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+        _neteaseHttp.DefaultRequestHeaders.Referrer = new Uri("https://music.163.com/");
     }
 
+    private WidgetConfig? FindLyricsWidget(string? deviceId, string? widget)
+    {
+        var cfg = _config.Get();
+        return PanelWidgets.Find(cfg, deviceId, widget, "lyrics")
+            ?? PanelWidgets.Find(cfg, deviceId, widget, "airdesk-lyrics");
+    }
+
+    private static bool WidgetWantsLookup(WidgetConfig? w) => w is not null && (
+        w.Type == "airdesk-lyrics" ? w.Bool("lookup") != false : w.Bool("lookup") == true);
+
+    private static bool WidgetWantsNetEase(WidgetConfig? w) => w is not null && (
+        w.Type == "airdesk-lyrics" ? w.Bool("netease") != false : w.Bool("netease") == true);
+
     /// <summary>
-    /// The lookup is per widget and off by default: <paramref name="widget"/> ("pageId/widgetId", or "pageId/stackId:cardId"
-    /// for a Smart Stack card) must be a Synced lyrics widget on an enabled page this phone shows, with "Look up lyrics on
-    /// LRCLIB" explicitly turned on. Another widget's option does not count.
+    /// The lookup is per widget: <paramref name="widget"/> ("pageId/widgetId", or "pageId/stackId:cardId"
+    /// for a Smart Stack card) must be a Synced lyrics or AirDesk Lyrics widget on an enabled page this phone shows.
     /// </summary>
     public bool Wanted(string? deviceId, string? widget) =>
-        PanelWidgets.Find(_config.Get(), deviceId, widget, "lyrics")?.Bool("lookup") == true;
+        WidgetWantsLookup(FindLyricsWidget(deviceId, widget));
 
     /// <summary>The lyrics of the track playing now (or paused), as the asking widget shows them.</summary>
     public async Task<LyricsResult> ForAsync(MediaSnapshot? media, string? deviceId, string? widget, CancellationToken ct)
     {
-        if (!Wanted(deviceId, widget)) return new LyricsResult("off");
+        var foundWidget = FindLyricsWidget(deviceId, widget);
+        if (!WidgetWantsLookup(foundWidget)) return new LyricsResult("off");
         if (media is null || string.IsNullOrWhiteSpace(media.Title)) return new LyricsResult("idle");
+        var preferNetEase = WidgetWantsNetEase(foundWidget);
+        var neteaseApp = (media.SourceId ?? media.App ?? "").Contains("cloudmusic", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(media.App, "NetEase Music", StringComparison.OrdinalIgnoreCase);
         // Apple Music for Windows puts the album after the artist ("Glocky — Northside Melodies") and leaves the album empty:
         // split before the title is cleaned (which compares the artist with the title), and keep the whole field as one
         // more search, for an artist whose own name has such a dash
@@ -82,7 +117,8 @@ public sealed partial class LyricsService : IDisposable
         var (title, artist) = CleanQuery(media.Title, rawArtist);
         if (title.Length == 0) return new LyricsResult("idle");
         var seconds = media.DurMs > 0 ? (int)Math.Round(media.DurMs / 1000.0) : 0;
-        var key = KeyOf(title, artist, album, seconds, combined);
+        var neteaseSongId = preferNetEase ? media.NetEaseSongId : null;
+        var key = KeyOf(title, artist, album, seconds, combined, preferNetEase, neteaseSongId);
         Task<LyricsResult> task;
         lock (_gate)
         {
@@ -94,7 +130,7 @@ public sealed partial class LyricsService : IDisposable
             // its answer cached (LookUp caches before it completes), and that answer has expired since: start a new one.
             if (!_pending.TryGetValue(key, out var running) || running.IsCompleted)
             {
-                running = Task.Run(() => LookUp(title, artist, album, seconds, combined));
+                running = Task.Run(() => LookUp(title, artist, album, seconds, combined, preferNetEase, neteaseApp, neteaseSongId));
                 _pending[key] = running;
                 // forgotten once it is done (only this lookup: a newer one for the same song stays)
                 _ = running.ContinueWith(done =>
@@ -110,12 +146,49 @@ public sealed partial class LyricsService : IDisposable
         return result with { Title = title, Artist = artist };
     }
 
-    private async Task<LyricsResult> LookUp(string title, string artist, string album, int seconds, string? combined = null)
+    private async Task<LyricsResult> LookUp(string title, string artist, string album, int seconds, string? combined = null, bool preferNetEase = false, bool neteaseApp = false, string? neteaseSongId = null)
     {
         LyricsResult result;
         long keep;
+        if (preferNetEase)
+        {
+            var ne = await TryNetEaseAsync(title, artist, seconds, neteaseApp, neteaseSongId);
+            if (ne is { Status: "ok", Synced: { Length: > 0 } })
+            {
+                keep = 6 * 3600_000L;
+                return Remember(title, artist, album, seconds, ne, keep, combined, preferNetEase, neteaseSongId);
+            }
+            // Fall back to LRCLIB when NetEase misses or only has plain lyrics
+            if (PausedFor() is > 0 and var quietNe)
+                return Remember(title, artist, album, seconds, ne ?? new LyricsResult("error"), ne is not null ? 30 * 60_000L : quietNe, combined, preferNetEase, neteaseSongId);
+            try
+            {
+                result = await Fetch(title, artist, album, seconds, combined);
+                if (result.Status != "ok" && ne is { Status: "ok" }) result = ne;
+                keep = result.Status switch { "ok" => 6 * 3600_000L, "off" => 0, _ => 30 * 60_000L };
+                lock (_gate) _failures = 0;
+            }
+            catch (LrclibPausedException paused)
+            {
+                result = ne ?? new LyricsResult("error");
+                keep = ne is not null ? 30 * 60_000L : paused.LeftMs;
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning("lyrics: LRCLIB fallback failed: {Msg} ({Cause})", ex.Message, ex.GetBaseException().Message);
+                result = ne ?? new LyricsResult("error");
+                lock (_gate)
+                {
+                    _failures = Math.Min(_failures + 1, 16);
+                    keep = Math.Min(FirstBackoffMs << (_failures - 1), MaxBackoffMs);
+                    if (ex is LrclibRefusedException { RetryAfter: { } wait }) keep = Math.Max((long)wait.TotalMilliseconds, keep);
+                    _quietUntil = Math.Max(_quietUntil, _clock() + keep);
+                }
+            }
+            return Remember(title, artist, album, seconds, result, keep, combined, preferNetEase, neteaseSongId);
+        }
         // LRCLIB failed a moment ago: no request until the back-off is over; the song is asked again after it
-        if (PausedFor() is > 0 and var quiet) return Remember(title, artist, album, seconds, new LyricsResult("error"), quiet, combined);
+        if (PausedFor() is > 0 and var quiet) return Remember(title, artist, album, seconds, new LyricsResult("error"), quiet, combined, preferNetEase);
         try
         {
             result = await Fetch(title, artist, album, seconds, combined);
@@ -143,7 +216,7 @@ public sealed partial class LyricsService : IDisposable
                 _quietUntil = Math.Max(_quietUntil, _clock() + keep);
             }
         }
-        return Remember(title, artist, album, seconds, result, keep, combined);
+        return Remember(title, artist, album, seconds, result, keep, combined, preferNetEase);
     }
 
     /// <summary>How many answers are held now (tests: expired ones are dropped).</summary>
@@ -169,12 +242,12 @@ public sealed partial class LyricsService : IDisposable
     /// whenever lyrics are asked for (and here), so memory holds only answers that would still be used.
     /// </summary>
     // the whole artist field (when it was split) belongs to the key: it is one more search, so a lookup without it is another
-    private static string KeyOf(string title, string artist, string album, int seconds, string? combined) =>
-        string.Join('\n', artist, title, album, seconds, combined ?? "").ToLowerInvariant();
+    private static string KeyOf(string title, string artist, string album, int seconds, string? combined, bool preferNetEase = false, string? neteaseSongId = null) =>
+        string.Join('\n', artist, title, album, seconds, combined ?? "", preferNetEase ? "ne" : "lr", neteaseSongId ?? "").ToLowerInvariant();
 
-    private LyricsResult Remember(string title, string artist, string album, int seconds, LyricsResult result, long keep, string? combined = null)
+    private LyricsResult Remember(string title, string artist, string album, int seconds, LyricsResult result, long keep, string? combined = null, bool preferNetEase = false, string? neteaseSongId = null)
     {
-        var key = KeyOf(title, artist, album, seconds, combined);
+        var key = KeyOf(title, artist, album, seconds, combined, preferNetEase, neteaseSongId);
         lock (_gate)
         {
             var now = _clock();
@@ -231,7 +304,7 @@ public sealed partial class LyricsService : IDisposable
             // a failure of another lookup may have started a back-off meanwhile: no further request during it
             if (PausedFor() is > 0 and var left) throw new LrclibPausedException(left);
             // no widget wants lyrics any more (its option was turned off while the exact lookup ran): no further request
-            if (!_config.Get().Widgets(enabledPagesOnly: true).Any(w => w.Type == "lyrics" && w.Bool("lookup") == true))
+            if (!_config.Get().Widgets(enabledPagesOnly: true).Any(WidgetWantsLookup))
                 return new LyricsResult("off");
             var search = $"/api/search?track_name={Uri.EscapeDataString(queryTitle)}"
                 + (queryArtist.Length > 0 ? $"&artist_name={Uri.EscapeDataString(queryArtist)}" : "");
@@ -341,7 +414,177 @@ public sealed partial class LyricsService : IDisposable
         var synced = Text(e, "syncedLyrics");
         var plain = Text(e, "plainLyrics");
         if (!instrumental && synced is null && plain is null) return null;
-        return new LyricsResult("ok", Synced: synced, Plain: plain, Instrumental: instrumental);
+        return new LyricsResult("ok", Synced: synced, Plain: plain, Instrumental: instrumental, Source: "lrclib");
+    }
+
+    /// <summary>Normalizes track/artist names for fuzzy matching across NetEase results (AirDesk-compatible).</summary>
+    private static string NormalizeForMatch(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        var nfkc = text.Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
+        var sb = new System.Text.StringBuilder(nfkc.Length);
+        foreach (var ch in nfkc)
+            if (char.IsLetterOrDigit(ch)) sb.Append(ch);
+        return sb.ToString();
+    }
+
+    /// <summary>Reads NetEase Cloud Music's local playing history on Windows to resolve an exact song ID when playing from CloudMusic.</summary>
+    private static string? TryLocalNetEaseSongId(string title, string artist)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        try
+        {
+            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrEmpty(local)) return null;
+            var file = Path.Combine(local, "NetEase", "CloudMusic", "webdata", "file", "history");
+            if (!File.Exists(file)) return null;
+            var wantTitle = NormalizeForMatch(title);
+            var wantBare = NormalizeForMatch(WithoutTrailingGroups(title));
+            if (wantTitle.Length == 0) return null;
+            var wantArtist = NormalizeForMatch(FirstArtist(artist));
+            using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var doc = JsonDocument.Parse(fs);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return null;
+            var checkedCount = 0;
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                if (++checkedCount > 20) break;
+                if (!item.TryGetProperty("track", out var track) || track.ValueKind != JsonValueKind.Object) continue;
+                var name = track.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : "";
+                var norm = NormalizeForMatch(name);
+                if (norm != wantTitle && norm != wantBare) continue;
+                if (wantArtist.Length > 0 && track.TryGetProperty("artists", out var arts) && arts.ValueKind == JsonValueKind.Array)
+                {
+                    var artOk = false;
+                    foreach (var a in arts.EnumerateArray())
+                    {
+                        if (a.TryGetProperty("name", out var an) && an.ValueKind == JsonValueKind.String)
+                        {
+                            var na = NormalizeForMatch(an.GetString() ?? "");
+                            if (na.Length > 0 && (na == wantArtist || na.Contains(wantArtist) || wantArtist.Contains(na))) { artOk = true; break; }
+                        }
+                    }
+                    if (!artOk) continue;
+                }
+                if (track.TryGetProperty("id", out var idEl) && (idEl.ValueKind == JsonValueKind.Number || idEl.ValueKind == JsonValueKind.String))
+                    return idEl.ToString();
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private async Task<LyricsResult?> TryNetEaseAsync(string title, string artist, int seconds, bool neteaseApp, string? neteaseSongId = null)
+    {
+        try
+        {
+            var directId = !string.IsNullOrWhiteSpace(neteaseSongId)
+                ? neteaseSongId
+                : (neteaseApp ? TryLocalNetEaseSongId(title, artist) : null);
+            if (directId is { Length: > 0 })
+            {
+                var exact = await FetchNetEaseByIdAsync(directId);
+                if (exact is { Status: "ok" }) return exact;
+            }
+            var first = FirstArtist(artist);
+            var bare = WithoutTrailingGroups(title);
+            var searchQueries = new List<(string Title, string Artist)> { (title, artist) };
+            if (first != artist) searchQueries.Add((title, first));
+            if (bare != title) searchQueries.Add((bare, first));
+
+            foreach (var (qTitle, qArtist) in searchQueries.Distinct())
+            {
+                using var form = new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["s"] = string.IsNullOrWhiteSpace(qArtist) ? qTitle : $"{qTitle} {qArtist}",
+                    ["type"] = "1",
+                    ["limit"] = "10",
+                    ["offset"] = "0",
+                });
+                using var res = await _neteaseHttp.PostAsync("/api/search/get", form);
+                if (!res.IsSuccessStatusCode) continue;
+                using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+                if (!doc.RootElement.TryGetProperty("result", out var resultEl) || resultEl.ValueKind != JsonValueKind.Object) continue;
+                if (!resultEl.TryGetProperty("songs", out var songs) || songs.ValueKind != JsonValueKind.Array) continue;
+
+                var wantTitle = NormalizeForMatch(qTitle);
+                var wantArtist = NormalizeForMatch(qArtist);
+                var wantFirst = NormalizeForMatch(FirstArtist(qArtist));
+                string? bestId = null;
+                var bestScore = -1;
+
+                foreach (var song in songs.EnumerateArray())
+                {
+                    if (song.ValueKind != JsonValueKind.Object) continue;
+                    if (!song.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.Number) continue;
+                    var sName = song.TryGetProperty("name", out var nm) && nm.ValueKind == JsonValueKind.String ? nm.GetString() ?? "" : "";
+                    var normName = NormalizeForMatch(sName);
+                    if (normName != wantTitle && NormalizeForMatch(WithoutTrailingGroups(sName)) != wantTitle) continue;
+
+                    var artistMatch = wantArtist.Length == 0;
+                    if (!artistMatch)
+                    {
+                        var names = new List<string>();
+                        var prop = song.TryGetProperty("artists", out var a1) ? a1 : song.TryGetProperty("ar", out var a2) ? a2 : default;
+                        if (prop.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var row in prop.EnumerateArray())
+                            {
+                                if (row.ValueKind == JsonValueKind.Object && row.TryGetProperty("name", out var an) && an.ValueKind == JsonValueKind.String)
+                                    names.Add(NormalizeForMatch(an.GetString() ?? ""));
+                            }
+                        }
+                        var joined = string.Concat(names);
+                        artistMatch = names.Contains(wantArtist) || names.Contains(wantFirst)
+                            || joined == wantArtist || (wantFirst.Length > 0 && joined.Contains(wantFirst));
+                    }
+                    if (!artistMatch) continue;
+
+                    var score = normName == wantTitle ? 10 : 5;
+                    if (seconds > 0 && song.TryGetProperty("duration", out var durEl) && durEl.ValueKind == JsonValueKind.Number)
+                    {
+                        var diff = Math.Abs(durEl.GetDouble() / 1000.0 - seconds);
+                        if (diff <= 5) score += 6;
+                        else if (diff <= 15) score += 2;
+                        else if (diff > 30) score -= 4;
+                    }
+                    if (score > bestScore) { bestScore = score; bestId = idEl.GetInt64().ToString(); }
+                }
+                if (bestId is not null)
+                {
+                    var found = await FetchNetEaseByIdAsync(bestId);
+                    if (found is { Status: "ok" }) return found;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.LogDebug("lyrics: NetEase lookup failed: {Msg}", ex.Message);
+        }
+        return null;
+    }
+
+    private async Task<LyricsResult?> FetchNetEaseByIdAsync(string songId)
+    {
+        using var res = await _neteaseHttp.GetAsync($"/api/song/lyric?id={Uri.EscapeDataString(songId)}&lv=-1&tv=-1");
+        if (!res.IsSuccessStatusCode) return null;
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        static string? LyricField(JsonElement root, string name) =>
+            root.TryGetProperty(name, out var o) && o.ValueKind == JsonValueKind.Object
+            && o.TryGetProperty("lyric", out var v) && v.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(v.GetString()) ? v.GetString() : null;
+
+        var raw = LyricField(doc.RootElement, "lrc");
+        var trans = LyricField(doc.RootElement, "tlyric");
+        if (raw is null) return null;
+        var hasStamps = LrcTimestamp().IsMatch(raw);
+        return new LyricsResult(
+            "ok",
+            Synced: hasStamps ? raw : null,
+            Plain: hasStamps ? null : raw,
+            Instrumental: false,
+            Translation: trans,
+            Source: "netease");
     }
 
     /// <summary>
@@ -382,7 +625,10 @@ public sealed partial class LyricsService : IDisposable
     [GeneratedRegex(@"\s+")]
     private static partial Regex Spaces();
 
-    public void Dispose() => _http.Dispose();
+    [GeneratedRegex(@"\[\d{1,3}:[0-5]\d(?:[.:]\d{1,3})?\]")]
+    private static partial Regex LrcTimestamp();
+
+    public void Dispose() { _http.Dispose(); _neteaseHttp.Dispose(); }
 }
 
 /// <summary>A lookup that reached a back-off started by another one (LRCLIB is left alone for <see cref="LeftMs"/>).</summary>

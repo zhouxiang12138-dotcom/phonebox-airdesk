@@ -1,3 +1,15 @@
+PhoneBox-AirDesk: upstream & third-party software
+
+PhoneBox (upstream base, MIT License)
+https://github.com/ersinkoc/phonebox
+MIT License, Copyright (c) 2026 Ersin KOÇ (see licenses/PHONEBOX-MIT.txt)
+
+AirDesk (ported lyrics UI, StandBy clock, Dynamic Island & NetEase probe, GNU GPL v3.0)
+https://github.com/1105355879zzy/AirDesk
+GNU General Public License v3.0 (see LICENSE)
+
+--------------------------------------------------------------------------------
+
 PhoneBox agent: third-party software
 
 The release agent is self-contained: it includes the .NET runtime and ASP.NET Core, QRCoder, MQTTnet, and on Windows also

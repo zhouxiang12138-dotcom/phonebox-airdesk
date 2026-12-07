@@ -11,6 +11,10 @@ internal static class MediaAppName
     {
         var l = id.ToLowerInvariant();
         if (l.Contains("applemusic")) return "Apple Music"; // AppleInc.AppleMusicWin_…!App, otherwise reported as "AppleInc"
+        if (l.Contains("cloudmusic")) return "NetEase Music";
+        if (l.Contains("qqmusic")) return "QQ Music";
+        if (l.Contains("kugou")) return "KuGou";
+        if (l.Contains("kuwo")) return "KuWo";
         if (l.Contains("spotify")) return "Spotify";
         if (l.Contains("chrome")) return "Chrome";
         if (l.Contains("firefox") || l.Contains("308046b0af4a39cb")) return "Firefox";

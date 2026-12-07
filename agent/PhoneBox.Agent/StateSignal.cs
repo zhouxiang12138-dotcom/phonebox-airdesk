@@ -31,6 +31,7 @@ public static class StateSignal
         var afterRate = MediaTimeline.NormalizePlaybackRate(after.PlaybackRate);
         if (before.Title != after.Title || before.Artist != after.Artist || before.App != after.App
             || before.Playing != after.Playing || before.DurMs != after.DurMs || before.ArtId != after.ArtId
+            || before.IsLiked != after.IsLiked || before.PreferredSource != after.PreferredSource
             || Math.Abs(beforeRate - afterRate) > 0.001) return true;
         // a seek: the position moved by clearly more than the second or two of playback between two readings
         var maxStepMs = Math.Max(3000, (long)Math.Ceiling(3000 * afterRate));

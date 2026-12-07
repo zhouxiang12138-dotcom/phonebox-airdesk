@@ -869,6 +869,8 @@ public sealed class MediaMonitor(ILogger<MediaMonitor> log) : BackgroundService
 
     /// <summary>Swiping between players is Windows only for now.</summary>
     public Task<bool> Select(int step) => Task.FromResult(false);
+    public Task<bool> SetPreferredSource(string? source) => Task.FromResult(false);
+    public Task<(bool Ok, string Status, bool IsLiked)> LikeToggleAsync() => Task.FromResult((false, "unsupported", false));
 
     public async Task<bool> Control(string action, long? ms)
     {

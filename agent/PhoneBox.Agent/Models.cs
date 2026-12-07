@@ -14,9 +14,19 @@ public sealed record MediaSnapshot(string App, string Title, string Artist, stri
     [System.Text.Json.Serialization.JsonIgnore]
     public string? SourceId { get; init; }
 
+    /// <summary>Exact NetEase Cloud Music song ID probed locally on Windows for accurate bilingual lyrics lookup; not sent to the phone.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? NetEaseSongId { get; init; }
+
     /// <summary>How many players have a media session now, and which of them this is (Now playing swipes between them).</summary>
     public int Players { get; init; }
     public int PlayerIndex { get; init; }
+    /// <summary>Whether the active player supports liking/favoriting (NetEase Cloud Music on Windows) and its current state.</summary>
+    public bool CanLike { get; init; }
+    public bool IsLiked { get; init; }
+    /// <summary>Locked media source ("auto" or friendly player name) and active session names for the AirDesk source selector.</summary>
+    public string? PreferredSource { get; init; }
+    public IReadOnlyList<string>? AvailableSources { get; init; }
 
     /// <summary>
     /// How old PosMs is at the moment this is serialized. The phone adds it to what it counts from the arrival, so a

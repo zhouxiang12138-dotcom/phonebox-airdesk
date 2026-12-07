@@ -1472,6 +1472,23 @@ app.MapPost("/api/media/select", async (int? step, MediaMonitor media, ControlDe
     return ok ? Results.Json(new { ok = true, media = deck.EffectiveMedia(media.Snapshot()) }) : Results.BadRequest();
 });
 
+// AirDesk Lyrics: lock or unlock preferred media player ("auto" or player name)
+app.MapPost("/api/media/source", async (string? source, MediaMonitor media, ControlDeck deck, ConfigStore cfg) =>
+{
+    if (!ControlDeck.MediaVolumeAllowed(cfg.Get())) return Results.NotFound();
+    var ok = await media.SetPreferredSource(source);
+    if (ok) StateSignal.Poke();
+    return Results.Json(new { ok, media = deck.EffectiveMedia(media.Snapshot()) });
+});
+
+// AirDesk Lyrics: toggle NetEase Cloud Music favorite/heart via global hotkey (Ctrl+Alt+L)
+app.MapPost("/api/media/like", async (MediaMonitor media, ControlDeck deck, ConfigStore cfg) =>
+{
+    if (!ControlDeck.MediaVolumeAllowed(cfg.Get())) return Results.NotFound();
+    var (ok, status, isLiked) = await media.LikeToggleAsync();
+    return Results.Json(new { ok, status, isLiked, media = deck.EffectiveMedia(media.Snapshot()) });
+});
+
 // Now Playing's volume row: the playing app's own volume in the mixer (Chrome for a YouTube video, Spotify for
 // Spotify), not the whole computer's. A player without its own mixer session falls back to the master volume.
 app.MapPost("/api/media/volume", (int? level, string? op, MediaMonitor media, ControlDeck deck, AudioControl audio, ConfigStore cfg) =>
