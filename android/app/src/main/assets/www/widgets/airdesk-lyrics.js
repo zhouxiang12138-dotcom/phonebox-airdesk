@@ -96,6 +96,8 @@ const ICONS = {
   heart: (filled = false) => svgIcon('M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z', { fill: filled ? 'currentColor' : 'none', strokeWidth: 1.8 }),
   lock: () => svgIcon(['<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>', 'M7 11V7a5 5 0 0 1 10 0v4'], { strokeWidth: 2.2 }),
   music: () => svgIcon(['M9 18V5l12-2v13', '<circle cx="6" cy="18" r="3"/>', '<circle cx="18" cy="16" r="3"/>'], { strokeWidth: 1.8 }),
+  queue: () => svgIcon(['M4 6h11', 'M4 11h11', 'M4 16h7', 'M20 7v9', '<circle cx="18" cy="18" r="2.2"/>'], { strokeWidth: 1.8 }),
+  refresh: () => svgIcon(['M21 12a9 9 0 1 1-3.2-6.9', 'M21 4v5h-5'], { strokeWidth: 1.8 }),
 };
 
 /* ── Helpers ──────────────────────────────────────────────── */
@@ -577,6 +579,22 @@ W['airdesk-lyrics'] = {
     toolsMenu.append(h('div', 'adl-menu-cap', '歌词与视图'), offsetRow, h('div', 'adl-menu-list', transBtn, rhythmBtn), modeRow);
     toolsWrap.append(toolsBtn, toolsMenu);
 
+    /* ── 3b. Playlist Sheet — the desktop player's queue, one tap to switch ── */
+    const queueWrap = h('div', 'adl-queue-wrap');
+    const queueBtn = h('button', 'adl-tools-btn adl-glass');
+    queueBtn.type = 'button';
+    queueBtn.setAttribute('aria-label', '播放队列 / 歌单');
+    queueBtn.title = '播放队列 / 歌单';
+    queueBtn.append(ICONS.queue());
+    const queuePop = h('div', 'adl-queue-pop adl-obsidian');
+    queuePop.hidden = true;
+    queueWrap.append(queueBtn, queuePop);
+    let queueOpen = false;
+    let queueItems = [];
+    let queueCurrentId = '';
+    let queueAt = 0;
+    let queueBusy = false;
+
     const openMusicFromStandby = () => {
       haptic();
       viewMode = 'music';
@@ -672,7 +690,7 @@ W['airdesk-lyrics'] = {
     rightCol.append(lyricsMask, plainScroll, emptyState);
 
     const gridEl = h('div', 'adl-grid', leftCol, rightCol);
-    const shell = h('div', 'adl-shell', clockEl, toolsWrap, backdrop, gridEl);
+    const shell = h('div', 'adl-shell', clockEl, queueWrap, toolsWrap, backdrop, gridEl);
     box.append(ambient, shell, standbyEl);
 
     /* ── 6. CoverStage 400-Particle Dispersal Engine ──────── */
@@ -1182,6 +1200,9 @@ W['airdesk-lyrics'] = {
       volToggleBtn.classList.remove('open');
       outputsMenu.hidden = true;
       outputToggleBtn.classList.remove('open');
+      queuePop.hidden = true;
+      queueBtn.classList.remove('open');
+      queueOpen = false;
       volOpen = false;
       outputsOpen = false;
       backdrop.hidden = true;
@@ -1190,6 +1211,150 @@ W['airdesk-lyrics'] = {
       clearTimeout(volCloseTimer);
       if (!volDragging) volCloseTimer = setTimeout(closePopovers, ms);
     };
+
+    /* ── 9b. Playlist sheet: the desktop player's queue ───── */
+    const fmtTrackTime = (ms) => {
+      const s = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+      return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    };
+
+    /** A NetEase cover URL, HTTPS and asked for as a 120 px thumb: the full-size one is 500 KB and wakes the radio. */
+    const thumbUrl = (url) => {
+      const s = String(url || '').trim();
+      if (!s) return '';
+      const https = s.replace(/^http:\/\//i, 'https://');
+      return /[?&]param=/i.test(https) ? https : `${https}${https.includes('?') ? '&' : '?'}param=120y120`;
+    };
+
+    const markQueueFailed = (row) => {
+      row.classList.add('is-failed');
+      const artistEl = row.querySelector('.adl-queue-artist');
+      if (artistEl) artistEl.textContent = '这台播放器没接住直达点歌 · 用下面的下一首';
+    };
+
+    const renderQueue = () => {
+      const head = h('div', 'adl-queue-head',
+        h('span', 'adl-queue-cap', queueItems.length ? `播放队列 · ${queueItems.length} 首` : '播放队列'),
+        h('button', 'adl-queue-refresh', ICONS.refresh()));
+      head.lastChild.type = 'button';
+      head.lastChild.title = '重新读取队列';
+      head.lastChild.addEventListener('click', (e) => { e.stopPropagation(); haptic(); loadQueue(true); });
+
+      if (!queueItems.length) {
+        queuePop.replaceChildren(head, h('div', 'adl-queue-empty',
+          '没读到播放队列。让电脑上的网易云在播放，再点右上角刷新。'));
+        return;
+      }
+
+      const curTitle = String(media?.title || '').trim();
+      const curArtist = String(media?.artist || '').trim();
+      const listEl = h('div', 'adl-queue-list');
+      queueItems.forEach((it, i) => {
+        const id = String(it.id || '');
+        const current = (queueCurrentId && id === queueCurrentId)
+          || (!queueCurrentId && curTitle && it.title === curTitle && (!curArtist || (it.artist || '').includes(curArtist)));
+        const art = thumbUrl(it.cover);
+        const row = h('button', 'adl-queue-item' + (current ? ' is-current' : ''));
+        row.type = 'button';
+        row.dataset.id = id;
+        row.dataset.title = it.title || '';
+        row.append(
+          h('span', 'adl-queue-idx', current ? '♪' : String(i + 1).padStart(2, '0')),
+          art ? h('img', 'adl-queue-art') : h('span', 'adl-queue-art'),
+          h('span', 'adl-queue-meta',
+            h('span', 'adl-queue-title', it.title || '未知曲目'),
+            h('span', 'adl-queue-artist', [it.artist, it.album].filter(Boolean).join(' · ') || '未知艺人')),
+          h('span', 'adl-queue-dur', fmtTrackTime(it.durationMs)));
+        if (art) {
+          const img = row.querySelector('.adl-queue-art');
+          img.src = art;
+          img.alt = '';
+          img.loading = 'lazy';
+          img.decoding = 'async';
+          img.addEventListener('error', () => { img.style.visibility = 'hidden'; }, { once: true });
+        }
+        row.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          if (!id || row.classList.contains('is-sending')) return;
+          haptic();
+          row.classList.add('is-sending');
+          const targetTitle = it.title || '';
+          const before = String(media?.title || '');
+          try {
+            await api(`/media/song/${encodeURIComponent(id)}`, 'POST', 8000);
+          } catch (_) {
+            row.classList.remove('is-sending');
+            markQueueFailed(row);
+            return;
+          }
+          row.classList.remove('is-sending');
+          // the shell hands the URL over either way; only the player's own title says whether it really switched
+          setTimeout(() => {
+            if (targetTitle && String(media?.title || '') === targetTitle) {
+              queueCurrentId = id;
+              const rows = listEl.querySelectorAll('.adl-queue-item');
+              rows.forEach((el, k) => {
+                el.classList.toggle('is-current', el.dataset.id === id);
+                const idxEl = el.querySelector('.adl-queue-idx');
+                if (idxEl) idxEl.textContent = el.dataset.id === id ? '♪' : String(k + 1).padStart(2, '0');
+              });
+            } else if (targetTitle && before !== targetTitle) {
+              markQueueFailed(row);
+            }
+            emit('tick');
+          }, 1600);
+        });
+        listEl.append(row);
+      });
+
+      const transport = (icon, label, action) => {
+        const b = h('button', 'adl-queue-act', icon);
+        b.type = 'button';
+        b.title = label;
+        b.setAttribute('aria-label', label);
+        b.addEventListener('click', (e) => { e.stopPropagation(); haptic(); sendMediaAction(action); });
+        return b;
+      };
+      const controls = h('div', 'adl-queue-ctrl',
+        transport(ICONS.prev(), '上一首', 'prev'),
+        transport(ICONS.play(), '播放 / 暂停', 'playpause'),
+        transport(ICONS.next(), '下一首', 'next'));
+
+      queuePop.replaceChildren(head, listEl, controls);
+      const active = listEl.querySelector('.adl-queue-item.is-current');
+      if (active) requestAnimationFrame(() => { listEl.scrollTop = Math.max(0, active.offsetTop - listEl.clientHeight / 2 + active.offsetHeight / 2); });
+    };
+
+    const loadQueue = async (force = false) => {
+      if (queueBusy || (!force && queueItems.length && Date.now() - queueAt < 15_000)) return;
+      queueBusy = true;
+      queuePop.classList.add('is-loading');
+      try {
+        const d = await api('/playlist', 'GET', 9000);
+        queueItems = Array.isArray(d?.items) ? d.items : [];
+        queueCurrentId = String(d?.current || '');
+        queueAt = Date.now();
+      } catch (_) {
+        queueItems = [];
+        queueCurrentId = '';
+      }
+      queueBusy = false;
+      queuePop.classList.remove('is-loading');
+      if (queueOpen) renderQueue();
+    };
+
+    queueBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (queueOpen) { closePopovers(); return; }
+      closePopovers();
+      haptic();
+      queueOpen = true;
+      queuePop.hidden = false;
+      queueBtn.classList.add('open');
+      backdrop.hidden = false;
+      renderQueue();
+      loadQueue(!queueItems.length);
+    });
 
     const loadAudioOutputs = async () => {
       if (media?.phone) { outputToggleBtn.hidden = true; return; }
@@ -1598,6 +1763,7 @@ W['airdesk-lyrics'] = {
           sourceBtn.classList.remove('locked');
           heartBtn.hidden = true;
           sbPillWrap.hidden = true;
+          queueWrap.hidden = false;
           paintProgress(0, 0);
           setArtSource('', '');
           if (trackId !== '') {
@@ -1611,6 +1777,8 @@ W['airdesk-lyrics'] = {
         }
 
         sbPillWrap.hidden = !m.playing;
+        // the queue lives on the computer's player: a phone playing its own media has none to show
+        queueWrap.hidden = !!m.phone;
         if (m.playing) {
           sbTrack.textContent = m.artist ? `${m.title || '未知曲目'} · ${m.artist}` : (m.title || '未知曲目');
           const sbArt = (m.artId && m.phone ? phoneMediaArt(m.artId) : '') || (m.artId && !m.phone ? `${API}/art?id=${m.artId}` : '');
@@ -1644,6 +1812,8 @@ W['airdesk-lyrics'] = {
         const nextTrack = trackKeyOf(m);
         if (nextTrack !== trackId) {
           trackId = nextTrack;
+          // a new track can mean a new queue (NetEase started something else): follow it while the sheet is open
+          if (queueOpen) { queueAt = 0; if (!queueBusy) loadQueue(true); }
           if (nextTrack) fetchLyricsFor(nextTrack);
           else { lyricsStatus = 'none'; lyricsResult = null; lines = []; renderLyricsDom(); }
           return;

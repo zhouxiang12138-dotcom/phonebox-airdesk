@@ -145,21 +145,45 @@ W.exchange = {
   },
 };
 
+// Crypto prices come from the agent, not the phone: CoinMarketCap's data API is asked server-side (api.coingecko.com
+// is blocked on most Chinese networks), optionally through the widget's own proxy domain. One request answers all
+// coins, with the 24 h change and a 7-day line already shaped by /api/crypto.
+const coinPrice = (v) => {
+  if (!Number.isFinite(v)) return '—';
+  if (v >= 1000) return v.toLocaleString(LOCALE, { maximumFractionDigits: 0 });
+  if (v >= 1) return v.toFixed(2);
+  if (v >= 0.01) return v.toFixed(4);
+  if (v >= 0.0001) return v.toFixed(6);
+  return v.toExponential(2);
+};
+
 W.crypto = {
   needs: ['tick'],
   create(box, { o }) {
     const coins = lines(o.coins, ['bitcoin', 'ethereum', 'solana']).map((s) => s.toLowerCase()).slice(0, 8);
     const cur = (o.currency || 'usd').toLowerCase();
+    const proxy = String(o.apiBase || '').trim();
+    const subEl = h('span', 'w-sub', cur.toUpperCase() + ' · 24 h · 7 d');
     const list = h('div', 'fx-list', h('div', 'empty', t('w.loading')));
-    box.append(h('div', 'w-title', tp('Crypto'), h('span', 'w-sub', cur.toUpperCase() + ' · 24 h · 7 d')), list);
+    box.append(h('div', 'w-title', tp('Crypto'), subEl), list);
     const load = every(5 * 60_000, async () => {
       try {
-        const d = await cached(`cg:${cur}:${coins}`, `https://api.coingecko.com/api/v3/coins/markets?vs_currency=${cur}&ids=${coins.join(',')}&sparkline=true&price_change_percentage=24h`, 5 * 60_000);
-        list.replaceChildren(...d.map((c) => {
+        const qs = `coins=${encodeURIComponent(coins.join(','))}&cur=${cur}` + (proxy ? `&base=${encodeURIComponent(proxy)}` : '');
+        const d = await cached(`cmc:${cur}:${coins}:${proxy}`, `${API}/crypto?${qs}`, 5 * 60_000);
+        const items = Array.isArray(d?.items) ? d.items : [];
+        if (!items.length) {
+          subEl.textContent = cur.toUpperCase() + (d?.status === 'error' ? ' · 源不可达' : '');
+          list.replaceChildren(h('div', 'empty', t('w.pricesUnavailable')));
+          return false;
+        }
+        const viaProxy = d.base && !/^https:\/\/api\.coinmarketcap\.com$/i.test(String(d.base));
+        subEl.textContent = cur.toUpperCase() + ' · 24 h · 7 d' + (viaProxy ? ' · 代理' : '');
+        list.replaceChildren(...items.map((c) => {
           const cv = h('canvas', 'fx-sp');
-          const series = c.sparkline_in_7d?.price || [];
-          requestAnimationFrame(() => sparkLine(cv, series, (c.price_change_percentage_24h ?? 0) >= 0 ? '#22c55e' : '#ef4444'));
-          return h('div', 'fx-i', h('b', null, (c.symbol || '').toUpperCase()), h('span', 'fx-v', fmtNum(c.current_price)), pctSpan(c.price_change_percentage_24h ?? 0), cv);
+          const spark = Array.isArray(c.spark) ? c.spark : [];
+          requestAnimationFrame(() => sparkLine(cv, spark, (c.change24h ?? 0) >= 0 ? '#22c55e' : '#ef4444'));
+          return h('div', 'fx-i', h('b', null, (c.symbol || c.slug || '').toUpperCase()),
+            h('span', 'fx-v', coinPrice(Number(c.price))), pctSpan(c.change24h ?? 0), cv);
         }));
       } catch (_) { list.replaceChildren(h('div', 'empty', t('w.pricesUnavailable'))); return false; }
     });

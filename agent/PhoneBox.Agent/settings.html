@@ -2404,7 +2404,9 @@ function startDrag(e, w, i, mode) {
 let palQuery = '';
 function renderPalette() {
   const q = palQuery.trim().toLowerCase();
-  const list = catalog.widgets.filter((d) => !q || `${d.name} ${d.desc} ${d.type} ${d.category}`.toLowerCase().includes(q));
+  // d.kw holds the extra search words an entry carries (Chinese names, synonyms): the panel is Chinese for many
+  // users, but every name and description in widgets.json is English, so "加密货币" has to find Crypto prices too.
+  const list = catalog.widgets.filter((d) => !q || `${d.name} ${d.desc} ${d.type} ${d.category} ${d.kw || ''}`.toLowerCase().includes(q));
   const groups = [...new Set(list.map((d) => d.category || 'Other'))];
   $('palette').replaceChildren(...(list.length ? groups.flatMap((g) => [h('div', { class: 'pal-cat' }, g),
     ...list.filter((d) => (d.category || 'Other') === g).map((d) => h('button', {

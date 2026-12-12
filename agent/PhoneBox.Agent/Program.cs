@@ -101,6 +101,8 @@ builder.Services.AddSingleton<ControlDeck>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ControlDeck>());
 builder.Services.AddSingleton<PushStore>();
 builder.Services.AddSingleton<StockService>();
+// Crypto quotes for the Crypto widget: CoinMarketCap's data API, optionally through a reverse proxy domain.
+builder.Services.AddSingleton(sp => new CryptoQuotes(sp.GetRequiredService<ILogger<CryptoQuotes>>()));
 // Phone bridge (macOS only): clipboard sharing with the paired phone. Every switch is off until Settings turns it on.
 builder.Services.AddSingleton<BridgeStream>();
 #if !WINDOWS
@@ -627,6 +629,16 @@ app.MapGet("/api/info", (AdbReverse adb, ConfigStore cfg, SystemMonitor monitor)
     // the clipboard bridge is on but macOS gives the agent no text (its paste privacy setting): the card says so
     bridgeRefused = app.Services.GetService<ClipboardBridge>()?.Refused ?? false,
 }));
+
+// Crypto quotes for the Crypto widget: CoinMarketCap's data API instead of CoinGecko (unreachable on most Chinese
+// networks), optionally through the widget's own proxy domain (base=). Cached for five minutes inside CryptoQuotes.
+var webJson = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+app.MapGet("/api/crypto", async (CryptoQuotes crypto, string? coins, string? cur, string? @base, CancellationToken ct) =>
+{
+    var picks = (coins ?? "").Split([',', ';', '\n', '\r', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+    var answer = await crypto.GetAsync(picks, cur, @base, ct);
+    return Results.Json(answer, webJson);
+});
 
 // Quotes for the Stocks widget: the watchlist comes from Config.Stocks.
 app.MapGet("/api/stocks", (StockService stocks, ConfigStore cfg) =>
@@ -1446,6 +1458,23 @@ app.MapGet("/api/art", (MediaMonitor media) =>
 // A Now playing or Synced lyrics widget on screen asks every few seconds: the agent reads the players every second
 // only while one does (on macOS each reading starts nowplaying-cli, #523)
 app.MapGet("/api/media", (MediaMonitor media, ControlDeck deck) => Results.Json(new { media = deck.EffectiveMedia(media.Snapshot()) }));
+
+// The desktop player's playback queue, for the lyrics screen's playlist sheet. Read-only: the queue files are the
+// player's own (playingList / fmPlay), and nothing is written back; `current` is the song it plays now.
+app.MapGet("/api/playlist", (MediaMonitor media) =>
+{
+    var snap = media.Snapshot();
+    var queue = NetEaseQueue.Read(snap?.NetEaseSongId);
+    return Results.Json(queue, webJson);
+});
+
+// Starts one song of that queue by its NetEase song id (orpheus://song/{id}), so a tap in the sheet switches tracks.
+app.MapPost("/api/media/song/{id}", (string id) =>
+{
+    if (!long.TryParse(id, out var songId) || songId <= 0) return Results.BadRequest(new { ok = false, error = "bad song id" });
+    var (ok, error) = NetEasePlay.Start(songId);
+    return ok ? Results.Json(new { ok = true }) : Results.Json(new { ok = false, error }, statusCode: 502);
+});
 app.MapPost("/api/media/{action}", async (string action, long? ms, MediaMonitor media, ControlDeck deck, CancellationToken ct) =>
 {
     var outcome = await deck.RunWithMediaFocusAsync(async token =>
